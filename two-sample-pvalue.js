@@ -73,21 +73,25 @@
   function nctCdf(x, df, ncp) {
     if (Math.abs(ncp) < 1e-12) return 1 - tSf(x, df);
     if (x < 0) return 1 - nctCdf(-x, df, -ncp);
-    const r = Math.exp(-ncp * ncp / 2), half = ncp * ncp / 2;
+    const half = ncp * ncp / 2, lHalf = Math.log(half);
     const xx = x * x / (df + x * x), b = df / 2;
-    let p = r, q = ncp / Math.SQRT2 * r / Math.exp(lnGamma(1.5)); // Poisson 权重 p_j, q_j
+    // Poisson 权重 p_j = e^{-half}(δ²/2)^j / j!,  q_j = p_j · δ/√2 · Γ(j+1)/Γ(j+3/2)
+    // 全部在对数空间计算: ncp 很大时 e^{-half} 会下溢为 0
+    const lp = j => -half + j * lHalf - lnGamma(j + 1);
+    const lq0 = Math.log(Math.abs(ncp) / Math.SQRT2);
+    const wt = j => ({ p: Math.exp(lp(j)), q: Math.sign(ncp) * Math.exp(lp(j) + lnGamma(j + 1) + lq0 - lnGamma(j + 1.5)) });
+    let { p, q } = wt(0);
     let a = 0.5, s = 0;
     let Pa = betainc(a, b, xx), Qa = betainc(a + 0.5, b, xx);
-    const step = aa => {
-      const lB = lnGamma(aa) + lnGamma(b) - lnGamma(aa + b);
-      return Math.pow(xx, aa) * Math.pow(1 - xx, b) / aa * Math.exp(-lB); // = I_x(a,b) - I_x(a+1,b)
-    };
+    // = I_x(a,b) - I_x(a+1,b); 在对数空间计算, 避免 x^a 下溢与 exp(-lB) 上溢相乘得到 NaN
+    const lxx = Math.log(xx), l1xx = Math.log(1 - xx);
+    const step = aa => Math.exp(aa * lxx + b * l1xx + lnGamma(aa + b) - lnGamma(aa) - lnGamma(b)) / aa;
     for (let j = 0; j < 1000; j++) {
       s += p * Pa + q * Qa;
       if (j > half && p + q < 1e-15) break;
       Pa -= step(a); Qa -= step(a + 0.5);
       a += 1;
-      p *= half / (j + 1); q *= half / (j + 1.5);
+      ({ p, q } = wt(j + 1));
     }
     return Math.min(1, normCdf(-ncp) + s / 2);
   }

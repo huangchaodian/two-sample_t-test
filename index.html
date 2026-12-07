@@ -29,6 +29,12 @@
   .examples { display:flex; gap:6px; flex-wrap:wrap; margin-top:12px; }
   .examples button { border:1px solid var(--line); background:#f8fafc; border-radius:999px; padding:3px 10px; font-size:12px; cursor:pointer; }
   .examples button:hover { background:#e2e8f0; }
+  .gen { border-top:1px solid var(--line); margin-top:16px; padding-top:12px; }
+  .gen-title { font-size:13px; font-weight:600; }
+  .gen .grid2 { margin-top:4px; }
+  .gen-btn { margin-top:10px; width:100%; border:0; border-radius:6px; background:var(--a); color:#fff; padding:8px; font-size:13px; cursor:pointer; }
+  .gen-btn:hover { background:#1d4ed8; }
+  .gen-info { font-size:12px; color:var(--mute); margin-top:8px; word-break:break-all; }
   .result { display:grid; grid-template-columns:repeat(3,1fr); gap:12px; margin-bottom:14px; }
   .kpi { background:#fff; border:1px solid var(--line); border-radius:10px; padding:10px 14px; }
   .kpi .k { font-size:12px; color:var(--mute); }
@@ -39,6 +45,7 @@
   td:first-child { color:var(--mute); width:45%; }
   td:last-child { text-align:right; font-variant-numeric:tabular-nums; font-family:ui-monospace,Menlo,monospace; }
   canvas { width:100%; height:300px; display:block; }
+  #cvGroups { height:380px; }
   .chart-note { font-size:12px; color:var(--mute); margin:6px 0 0; }
   .error { color:var(--red); font-size:13px; margin-top:10px; min-height:18px; }
   .stats-wrap { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
@@ -85,6 +92,27 @@
         <div><label>B 成功数 x₂</label><input type="number" id="x2" value="45"></div>
         <div><label>B 总数 n₂</label><input type="number" id="n2" value="110"></div>
       </div>
+    </div>
+
+    <div class="gen" id="genBox">
+      <div class="gen-title">随机生成样本</div>
+      <div class="grid2">
+        <div><label>每组样本量 n</label><input type="number" id="genN" value="30" min="2" step="1"></div>
+        <div id="genDistWrap"><label>分布</label><select id="genDist">
+          <option value="normal">正态分布</option>
+          <option value="lognormal">对数正态分布</option>
+          <option value="exponential">指数分布</option>
+          <option value="uniform">均匀分布</option>
+        </select></div>
+        <div><label id="genM1Lab">A 的均值</label><input type="number" id="genM1" value="10" step="any"></div>
+        <div class="gen-sd"><label>A 的标准差</label><input type="number" id="genS1" value="2" step="any" min="0"></div>
+        <div><label id="genM2Lab">B 的均值</label><input type="number" id="genM2" value="12" step="any"></div>
+        <div class="gen-sd"><label>B 的标准差</label><input type="number" id="genS2" value="2" step="any" min="0"></div>
+        <div><label>随机种子（留空则每次不同）</label><input type="text" id="genSeed" placeholder="可选，用于复现"></div>
+        <div class="gen-int"><label>&nbsp;</label><label class="check" style="margin:0"><input type="checkbox" id="genInt"> 取整为整数</label></div>
+      </div>
+      <button class="gen-btn" id="genBtn">生成并填入</button>
+      <div class="gen-info" id="genInfo"></div>
     </div>
 
     <div class="row">
@@ -171,6 +199,8 @@
     const raw = range / n, p = Math.pow(10, Math.floor(Math.log10(raw)));
     const m = raw / p; return (m < 1.5 ? 1 : m < 3 ? 2 : m < 7 ? 5 : 10) * p;
   }
+  // 按坐标范围决定小数位: 大样本时标准误很小, 两位小数会把不同的刻度显示成同一个数
+  function decFor(range) { return range >= 5 ? 2 : range >= 0.5 ? 3 : range >= 0.05 ? 4 : 6; }
   function axes(ctx, box, x0, x1, y0, y1, xTitle, yTitle, xFmt, noYTicks) {
     const [L, R, T, B] = box, W = R - L, H = B - T;
     const sx = x => L + (x - x0) / (x1 - x0) * W, sy = y => B - (y - y0) / (y1 - y0) * H;
@@ -222,34 +252,51 @@
     const vals = G.flatMap(g => g.values || []);
     let bins = null;
     if (vals.length) {
-      const k = Math.max(2, Math.ceil(Math.log2(vals.length) + 1)), vmin = Math.min(...vals), vmax = Math.max(...vals);
+      // 小样本用 Sturges 规则(约 3~12 箱, 逐点堆叠); 大样本(总数 > 150)用更多箱并画成柱子
+      const big = vals.length > 150;
+      const k = big ? Math.min(60, Math.max(12, Math.ceil(Math.sqrt(vals.length)))) : Math.max(2, Math.ceil(Math.log2(vals.length) + 1));
+      // 用循环求最值: 样本量很大(如 30 万)时展开运算符会超出调用栈
+      let vmin = Infinity, vmax = -Infinity;
+      vals.forEach(v => { if (v < vmin) vmin = v; if (v > vmax) vmax = v; });
       const bw = niceStep(vmax - vmin || 1, k), b0 = Math.floor(vmin / bw) * bw;
       const nb = Math.max(1, Math.ceil((vmax - b0) / bw - 1e-9));
-      bins = { bw, b0, nb, count: G.map(g => {
+      bins = { bw, b0, nb, min: vmin, max: vmax, count: G.map(g => {
         const c = new Array(nb).fill(0);
         (g.values || []).forEach(v => { c[Math.min(nb - 1, Math.max(0, Math.floor((v - b0) / bw)))]++; });
         return c;
-      }) };
+      }), big };
     }
     let lo = Infinity, hi = -Infinity;
-    G.forEach(g => {
-      if (g.values && g.values.length) { lo = Math.min(lo, ...g.values); hi = Math.max(hi, ...g.values); }
-      const spread = g.pdf ? 4 * g.se : g.sd * 2;
-      lo = Math.min(lo, g.mean - spread); hi = Math.max(hi, g.mean + spread);
-    });
+    if (bins) { lo = Math.min(lo, bins.min); hi = Math.max(hi, bins.max); }
+    G.forEach(g => { const spread = g.sd * 2 || 1; lo = Math.min(lo, g.mean - spread); hi = Math.max(hi, g.mean + spread); });
     if (bins) { lo = Math.min(lo, bins.b0); hi = Math.max(hi, bins.b0 + bins.nb * bins.bw); }
     const pad = (hi - lo) * 0.08 || 1; lo -= pad; hi += pad;
-    const box = [50, w - 16, 30, h - 46];
-    // 纵轴: 曲线只做示意(按峰值等比缩放), 刻度只用于散点的频数
-    const A = axes(ctx, box, lo, hi, 0, 1, res.kind === 'prop' ? '比例' : '观测值', bins ? '频数' : '', v => res.kind === 'prop' ? (v * 100).toFixed(0) + '%' : +v.toFixed(2), true);
+    const isProp = res.kind === 'prop', xName = isProp ? '比例' : '观测值';
+    const fmtX = v => isProp ? (v * 100).toFixed(0) + '%' : +v.toFixed(2);
+    // 左边距: 大样本时频数刻度较宽(如 "25000")
+    const mL = bins && bins.big ? 84 : 50, top = 30, bot = h - 46;
+    // 均值的抽样分布范围(曲线 ±4.2 个标准误)
+    let clo = Infinity, chi = -Infinity;
+    G.forEach(g => { if (g.pdf) { clo = Math.min(clo, g.mean - 4.2 * g.se); chi = Math.max(chi, g.mean + 4.2 * g.se); } });
+    const hasCurve = Number.isFinite(clo);
+    // 大样本时标准误很小, 曲线会窄成一条线: 此时拆成上下两栏, 曲线用自己的横轴范围
+    const split = hasCurve && (chi - clo) < 0.3 * (hi - lo);
+    const hc = split ? Math.round((bot - top) * 0.40) : 0;
+    // Ac: 曲线坐标系; Ah: 直方图坐标系(合并模式下两者相同)
+    const cpDec = decFor(chi - clo);
+    const cp = v => isProp ? (v * 100).toFixed(2) + '%' : +v.toFixed(cpDec);
+    const Ac = split ? axes(ctx, [mL, w - 16, top, top + hc], clo, chi, 0, 1, isProp ? '比例均值' : '样本均值', '密度', cp, true) : null;
+    const Ah = axes(ctx, [mL, w - 16, top + (split ? hc + 8 : 0), bot], lo, hi, 0, 1, xName, bins ? '频数' : '', fmtX, true);
+    const A = Ac || Ah;
     const peaks = G.map(g => g.pdf ? Math.max(g.pdf(g.mean), 1e-12) : 0);
-    const peak = Math.max(...peaks), curveH = A.H * 0.62;
-    // 每个点代表一个观测值, 同一区间内向上堆叠; 点的垂直间距按最大频数压缩, 保证不碰到上方的置信区间
+    const peak = Math.max(...peaks), curveH = A.H * (split ? 0.72 : 0.62);
+    // 直方图最大高度: 合并模式下给曲线留出空间; 单位频数的高度按最大频数缩放且不设下限, 保证不会冲出绘图区
     const cmax = bins ? Math.max(...bins.count.map(c => Math.max(...c))) : 0;
-    const step = cmax ? Math.min(12, Math.max(3, (curveH - 24) / cmax)) : 0;
-    const dr = cmax ? Math.max(1.1, Math.min(3.6, step * 0.42)) : 0;
+    const histMax = Ah.H * (split ? 0.90 : 0.50);
+    const step = cmax ? Math.min(12, histMax / cmax) : 0;
+    const dr = cmax ? Math.max(0.8, Math.min(3.6, step * 0.42)) : 0;
     const bandH = cmax ? cmax * step + 4 : 0;
-    const pct = v => res.kind === 'prop' ? (v * 100).toFixed(1) + '%' : fmt(v, 2);
+    const yOfCount = k => Ah.B - 2 - k * step;
     // 密度曲线
     G.forEach((g, i) => {
       if (!g.pdf) return;
@@ -264,7 +311,8 @@
       ctx.lineTo(A.sx(g.mean + 4.2 * g.se), A.B); ctx.lineTo(A.sx(g.mean - 4.2 * g.se), A.B); ctx.closePath();
       ctx.fillStyle = i ? 'rgba(234,88,12,0.10)' : 'rgba(37,99,235,0.10)'; ctx.fill();
     });
-    // 均值与 95% CI
+    // 均值与 95% CI (先算好标注位置: 两组标注若重叠, 把后一组的向上错开一行)
+    const ciLabels = [];
     G.forEach((g, i) => {
       if (!g.pdf) return; // 无密度曲线(如 Mann-Whitney)时不画 CI
       const y0 = A.B - curveH * peaks[i] / peak;
@@ -273,47 +321,76 @@
       ctx.beginPath(); ctx.moveTo(A.sx(g.mean), y0); ctx.lineTo(A.sx(g.mean), A.B); ctx.stroke(); ctx.setLineDash([]);
       // 该组均值 95% CI
       const c = g.df ? T.tCrit(0.975, g.df) : T.normCrit(0.975);
-      const a = A.sx(g.mean - c * g.se), b = A.sx(g.mean + c * g.se), yc = A.B - curveH - 12 - i * 16;
-      ctx.strokeStyle = g.color; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(a, yc); ctx.lineTo(b, yc); ctx.stroke();
-      ctx.lineWidth = 1.5; [a, b].forEach(x => { ctx.beginPath(); ctx.moveTo(x, yc - 4); ctx.lineTo(x, yc + 4); ctx.stroke(); });
-      ctx.fillStyle = g.color; ctx.font = '11px -apple-system,sans-serif'; ctx.textBaseline = 'bottom';
-      const lab = `${g.name}: ${pct(g.mean)}  [95% CI ${pct(g.mean - c * g.se)}, ${pct(g.mean + c * g.se)}]`;
+      const a = A.sx(g.mean - c * g.se), b = A.sx(g.mean + c * g.se);
+      ctx.font = '11px -apple-system,sans-serif';
+      const lab = `${g.name}: ${cp(g.mean)}  [95% CI ${cp(g.mean - c * g.se)}, ${cp(g.mean + c * g.se)}]`;
       const tw = ctx.measureText(lab).width, lx = Math.min(Math.max(A.sx(g.mean) - tw / 2, A.L + 2), A.R - tw - 2);
-      ctx.textAlign = 'left'; ctx.fillText(lab, lx, yc - 4);
+      ciLabels.push({ g, a, b, lab, x: lx, w: tw });
+    });
+    // 标注行: 与前面任意一行的标注横向重叠时再上移一行, 避免两组文字叠在一起
+    ciLabels.forEach((L, i) => {
+      let row = 0;
+      for (let j = 0; j < i; j++) {
+        const P = ciLabels[j];
+        if (L.x < P.x + P.w + 8 && P.x < L.x + L.w + 8 && P.row === row) { row++; j = -1; }
+      }
+      L.row = row;
+    });
+    ciLabels.forEach(L => {
+      const yc = A.B - curveH - 20 - L.row * 16;
+      ctx.strokeStyle = L.g.color; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(L.a, yc); ctx.lineTo(L.b, yc); ctx.stroke();
+      ctx.lineWidth = 1.5; [L.a, L.b].forEach(x => { ctx.beginPath(); ctx.moveTo(x, yc - 4); ctx.lineTo(x, yc + 4); ctx.stroke(); });
+      ctx.fillStyle = L.g.color; ctx.font = '11px -apple-system,sans-serif'; ctx.textBaseline = 'bottom'; ctx.textAlign = 'left';
+      ctx.fillText(L.lab, L.x, yc - 4);
     });
     // 频数刻度
     if (cmax) {
       ctx.font = '11px -apple-system,sans-serif'; ctx.fillStyle = COL.mute; ctx.strokeStyle = '#cbd5e1'; ctx.lineWidth = 1;
       ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
-      const ts = Math.ceil(9 / step);
+      // 刻度间隔取 1/2/5 × 10^k 的整数, 至少能放下约 7 条刻度线
+      const rawTs = Math.max(1, (bins.big ? 20 : 9) / step);
+      const mag = Math.pow(10, Math.floor(Math.log10(rawTs)));
+      const ts = [1, 2, 5, 10].map(m => m * mag).find(v => v >= rawTs);
       for (let k = ts; k <= cmax; k += ts) {
-        const y = A.B - 2 - k * step;
-        ctx.beginPath(); ctx.moveTo(A.L - 4, y); ctx.lineTo(A.L, y); ctx.stroke();
-        ctx.fillText(k, A.L - 6, y);
+        const y = yOfCount(k);
+        ctx.beginPath(); ctx.moveTo(Ah.L - 4, y); ctx.lineTo(Ah.L, y); ctx.stroke();
+        ctx.fillText(k, Ah.L - 6, y);
       }
     }
-    // 直方图散点: 每个点 = 一个观测值, 高度 = 该区间的频数; 两组在同一区间内左右错开
-    const binPx = bins ? A.sx(bins.b0 + bins.bw) - A.sx(bins.b0) : 0;
+    // 大样本: 画成并排的半透明柱子, 高度 = 该区间的频数
+    if (bins && bins.big) {
+      const binPx = Ah.sx(bins.b0 + bins.bw) - Ah.sx(bins.b0), barW = Math.max(1, binPx * 0.38);
+      G.forEach((g, i) => {
+        ctx.fillStyle = i ? 'rgba(234,88,12,0.55)' : 'rgba(37,99,235,0.55)';
+        bins.count[i].forEach((n, j) => {
+          if (!n) return;
+          const xc = Ah.sx(bins.b0 + (j + 0.5) * bins.bw), x = xc + (i ? barW * 0.1 : -barW * 1.1), y = yOfCount(n);
+          ctx.fillRect(x, y, barW, Ah.B - y);
+        });
+      });
+    }
+    // 小样本: 直方图散点, 每个点 = 一个观测值, 高度 = 该区间的频数; 两组在同一区间内左右错开
+    const binPx = bins ? Ah.sx(bins.b0 + bins.bw) - Ah.sx(bins.b0) : 0;
     const off = Math.min(binPx * 0.25, dr * 1.15);
-    if (bins) G.forEach((g, i) => {
+    if (bins && !bins.big) G.forEach((g, i) => {
       ctx.fillStyle = i ? 'rgba(234,88,12,0.85)' : 'rgba(37,99,235,0.85)';
       bins.count[i].forEach((n, j) => {
-        const x = A.sx(bins.b0 + (j + 0.5) * bins.bw) + (i ? off : -off);
+        const x = Ah.sx(bins.b0 + (j + 0.5) * bins.bw) + (i ? off : -off);
         for (let m = 0; m < n; m++) {
-          ctx.beginPath(); ctx.arc(x, A.B - 2 - (m + 0.5) * step, dr, 0, Math.PI * 2); ctx.fill();
+          ctx.beginPath(); ctx.arc(x, Ah.B - 2 - (m + 0.5) * step, dr, 0, Math.PI * 2); ctx.fill();
         }
       });
     });
     G.forEach((g, i) => {
       if (!g.values || !g.values.length) return;
       if (res.kind === 'mwu') {
-        ctx.strokeStyle = g.color; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(A.sx(g.median), A.B - bandH - 8); ctx.lineTo(A.sx(g.median), A.B); ctx.stroke();
+        ctx.strokeStyle = g.color; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(Ah.sx(g.median), Ah.B - bandH - 8); ctx.lineTo(Ah.sx(g.median), Ah.B); ctx.stroke();
         ctx.fillStyle = g.color; ctx.font = '11px -apple-system,sans-serif'; ctx.textBaseline = 'bottom';
         ctx.textAlign = i ? 'right' : 'left';
-        ctx.fillText(`${g.name} 中位数 ${fmt(g.median, 2)}`, A.sx(g.median) + (i ? -6 : 6), A.B - bandH - 12);
+        ctx.fillText(`${g.name} 中位数 ${fmt(g.median, 2)}`, Ah.sx(g.median) + (i ? -6 : 6), Ah.B - bandH - 12);
       }
     });
-    legend(ctx, G.map(g => ({ label: g.name, color: g.color })), A.L + 8, A.T - 16);
+    legend(ctx, G.map(g => ({ label: g.name, color: g.color })), Ah.L + 8, top - 16);
   }
 
   // ---------- 图 2：差值分布（P 值与功效的阴影） ----------
@@ -344,7 +421,8 @@
       { label: `功效区域 = ${(pw.value * 100).toFixed(1)}%`, color: '#0d9488', fill: 'rgba(13,148,136,0.45)' },
       { label: '决策线', color: COL.red, dash: [6, 4] }
     ];
-    const fx = v => isProp ? (v * 100).toFixed(1) + '%' : +v.toFixed(2);
+    const fxDec = decFor(hi - lo);
+    const fx = v => isProp ? (v * 100).toFixed(1) + '%' : +v.toFixed(fxDec);
     const box = [64, w - 16, 14 + legendRows(ctx, legItems, 58, w - 16) * 16 + 8, h - 46]; // 左边距留足, 容纳 "0.25" 这类较宽的刻度
     // H₁ 曲线的峰值位置(非中心 t 是偏态的, 峰值不在观测差值处), 在观测差值附近网格上搜索
     const peak = Math.max(f0(0), ...Array.from({ length: 401 }, (_, i) => f1(res.diff + (i / 400 - 0.5) * 2 * SPAN * se1)));
@@ -527,7 +605,10 @@
     $('tblTitle').textContent = '结果明细（' + res.test + '）';
     $('fxTitle').textContent = '计算公式（' + res.test + '）';
     renderFormulas(res, pw);
-    const histNote = '两组按相同区间分箱画成直方图：每个点代表一个观测值，堆叠高度即该区间的频数（纵轴刻度），蓝色与橙色点在同一区间内左右错开。曲线的纵向高度仅作示意。';
+    const histBig = (r.g1 ? r.g1.length : 0) + (r.g2 ? r.g2.length : 0) > 150;
+    const histNote = histBig
+      ? '两组按相同区间分箱画成直方图：每个柱子的高度是该区间的频数（纵轴刻度），蓝色与橙色柱子并排显示。曲线的纵向高度仅作示意。'
+      : '两组按相同区间分箱画成直方图：每个点代表一个观测值，堆叠高度即该区间的频数（纵轴刻度），蓝色与橙色点在同一区间内左右错开。曲线的纵向高度仅作示意。';
     $('noteGroups').textContent = (res.kind === 'ttest'
       ? '实线为每组均值的抽样分布（t 分布，df = n − 1），横线为该组均值的 95% 置信区间。' + histNote
       : res.kind === 'prop' ? '实线为每组样本比例的抽样分布（正态近似），横线为 95% 置信区间。'
@@ -539,15 +620,97 @@
     $('noteDiff').textContent = res.kind === 'mwu' ? '' : `灰色曲线是"两组没有差异"时差值的分布，红色阴影是其中达到或超过观测差值的部分，面积等于 P 值（${fmt(res.p)}）。青色曲线是"真实差异正好等于观测差值"时差值的分布，青色阴影是其中超过决策线的部分，面积等于统计功效（${(pw.value * 100).toFixed(1)}%）。`;
   }
 
+  // ---------- 随机样本生成 ----------
+  const DIST_NAME = { normal: '正态分布', lognormal: '对数正态分布', exponential: '指数分布', uniform: '均匀分布' };
+  // 各检验方法分别记住生成参数, 切换方法时互不覆盖
+  const genParams = { raw: { m1: 10, m2: 12 }, prop: { m1: 0.3, m2: 0.4 } };
+  function mulberry32(seed) {
+    let a = seed >>> 0;
+    return () => {
+      a = (a + 0x6D2B79F5) >>> 0;
+      let t = a; t = Math.imul(t ^ t >>> 15, t | 1); t ^= t + Math.imul(t ^ t >>> 7, t | 61);
+      return ((t ^ t >>> 14) >>> 0) / 4294967296;
+    };
+  }
+  // 种子可为任意文本: 按字符散列为 32 位整数, 相同文本得到相同序列
+  function rngFrom(text) {
+    let h = 2166136261;
+    for (const ch of text) { h ^= ch.codePointAt(0); h = Math.imul(h, 16777619); }
+    return mulberry32(h);
+  }
+  const stdNormal = rnd => Math.sqrt(-2 * Math.log(rnd() || 1e-300)) * Math.cos(2 * Math.PI * rnd());
+  /** 按分布抽取一个数: m 为均值, s 为标准差 */
+  function draw(dist, m, s, rnd) {
+    if (dist === 'normal') return m + s * stdNormal(rnd);
+    if (dist === 'lognormal') { const sg = Math.sqrt(Math.log(1 + (s / m) ** 2)); return Math.exp(Math.log(m) - sg * sg / 2 + sg * stdNormal(rnd)); }
+    if (dist === 'exponential') return -m * Math.log(rnd() || 1e-300);
+    return m + s * Math.sqrt(3) * (2 * rnd() - 1); // uniform
+  }
+  /** 二项分布抽样: 小 n 用累积概率反演, 大 n 用正态近似 */
+  function binomial(n, p, rnd) {
+    if (n <= 5000) {
+      if (p <= 0) return 0;
+      if (p >= 1) return n;
+      let c = 0, pm = Math.exp(n * Math.log(1 - p)), acc = pm, u = rnd();
+      while (c < n && acc < u) { c++; pm *= (n - c + 1) / c * p / (1 - p); acc += pm; }
+      return c;
+    }
+    return Math.min(n, Math.max(0, Math.round(n * p + Math.sqrt(n * p * (1 - p)) * stdNormal(rnd))));
+  }
+  function updateGenUi() {
+    const isProp = state.kind === 'prop', P = genParams[isProp ? 'prop' : 'raw'];
+    $('genDistWrap').style.display = isProp ? 'none' : '';
+    document.querySelectorAll('.gen-sd, .gen-int').forEach(e => e.style.display = isProp ? 'none' : '');
+    $('genM1Lab').textContent = isProp ? 'A 的比例 p_A' : 'A 的均值';
+    $('genM2Lab').textContent = isProp ? 'B 的比例 p_B' : 'B 的均值';
+    $('genM1').value = P.m1; $('genM2').value = P.m2;
+  }
+  function generate() {
+    const isProp = state.kind === 'prop', P = genParams[isProp ? 'prop' : 'raw'];
+    const fail = msg => { render(); $('err').textContent = msg; };
+    const n = Math.round(+$('genN').value), m1 = +$('genM1').value, m2 = +$('genM2').value;
+    if (!(n >= 2)) return fail('随机生成：每组样本量 n 至少为 2');
+    if (isProp && !(m1 >= 0 && m1 <= 1 && m2 >= 0 && m2 <= 1)) return fail('随机生成：比例 p 需满足 0 ≤ p ≤ 1');
+    const seedText = $('genSeed').value.trim(), seed = seedText || String(Math.floor(Math.random() * 1e9));
+    const rnd = rngFrom(seed);
+    const info = `种子 ${seed}` + (seedText ? '' : '（填入种子框可复现）');
+    if (isProp) {
+      const x1 = binomial(n, m1, rnd), x2 = binomial(n, m2, rnd);
+      [['n1', n], ['n2', n], ['x1', x1], ['x2', x2]].forEach(([id, v]) => $(id).value = v);
+      $('genInfo').textContent = `已生成 二项分布：A ${x1}/${n} = ${fmt(x1 / n, 4)}，B ${x2}/${n} = ${fmt(x2 / n, 4)}；` + info;
+    } else {
+      const dist = $('genDist').value, s1 = +$('genS1').value, s2 = +$('genS2').value, asInt = $('genInt').checked;
+      // 指数分布的标准差恒等于均值, 其输入框值不使用
+      const sd = (s, m) => dist === 'exponential' ? m : s;
+      if (dist !== 'exponential' && !(s1 > 0 && s2 > 0)) return fail('随机生成：标准差需 > 0');
+      if ((dist === 'lognormal' || dist === 'exponential') && !(m1 > 0 && m2 > 0)) return fail(`随机生成：${DIST_NAME[dist]} 的均值需 > 0`);
+      if (dist === 'lognormal' && (s1 >= m1 || s2 >= m2)) return fail('随机生成：对数正态分布要求标准差小于均值');
+      const pick = (m, s) => {
+        const out = [];
+        for (let i = 0; i < n; i++) { const v = draw(dist, m, s, rnd); out.push(asInt ? Math.round(v) : +v.toFixed(2)); }
+        return out;
+      };
+      const a = pick(m1, sd(s1, m1)), b = pick(m2, sd(s2, m2));
+      $('g1').value = a.join(', '); $('g2').value = b.join(', ');
+      const st = xs => { const d = T.describe(xs); return `均值 ${fmt(d.mean, 2)}，标准差 ${fmt(d.sd, 2)}`; };
+      $('genInfo').textContent = `已生成 ${DIST_NAME[dist]}${asInt ? '（取整）' : ''}：A ${st(a)}；B ${st(b)}；` + info;
+    }
+    render();
+  }
+
   // ---------- 事件 ----------
   document.querySelectorAll('#kindSeg button').forEach(b => b.onclick = () => {
     document.querySelectorAll('#kindSeg button').forEach(x => x.classList.remove('on')); b.classList.add('on');
+    Object.assign(genParams[state.kind === 'prop' ? 'prop' : 'raw'], { m1: +$('genM1').value, m2: +$('genM2').value });
     state.kind = b.dataset.kind;
     $('rawInputs').style.display = state.kind === 'prop' ? 'none' : '';
     $('propInputs').style.display = state.kind === 'prop' ? '' : 'none';
     $('pooledWrap').style.display = state.kind === 'ttest' ? '' : 'none';
+    updateGenUi();
     render();
   });
+  $('genBtn').onclick = generate;
+  ['genN', 'genM1', 'genM2', 'genS1', 'genS2'].forEach(id => $(id).addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); generate(); } }));
   ['g1', 'g2', 'x1', 'n1', 'x2', 'n2', 'alt', 'alpha', 'pooled', 'target'].forEach(id => $(id).addEventListener('input', render));
   document.querySelectorAll('#examples button').forEach(b => b.onclick = () => {
     const ex = EXAMPLES[b.dataset.ex];
