@@ -1,0 +1,564 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>双样本 P 值计算</title>
+<style>
+  :root { --a:#2563eb; --b:#ea580c; --red:#dc2626; --obs:#7c3aed; --ink:#0f172a; --mute:#64748b; --line:#e2e8f0; --bg:#f1f5f9; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.5 -apple-system,"PingFang SC","Helvetica Neue",Arial,sans-serif; color:var(--ink); background:var(--bg); }
+  header { padding:14px 24px; background:#fff; border-bottom:1px solid var(--line); }
+  header h1 { margin:0; font-size:18px; }
+  header p { margin:2px 0 0; color:var(--mute); font-size:12px; }
+  main { display:grid; grid-template-columns:320px 1fr; gap:16px; padding:16px 24px; align-items:start; }
+  .card { background:#fff; border:1px solid var(--line); border-radius:10px; padding:14px 16px; }
+  .card h2 { margin:0 0 10px; font-size:14px; }
+  label { display:block; font-size:12px; color:var(--mute); margin:10px 0 4px; }
+  textarea, input[type=number], select { width:100%; border:1px solid #cbd5e1; border-radius:6px; padding:6px 8px; font:13px/1.4 ui-monospace,Menlo,monospace; }
+  textarea { height:64px; resize:vertical; }
+  .seg { display:flex; border:1px solid #cbd5e1; border-radius:6px; overflow:hidden; }
+  .seg button { flex:1; border:0; background:#fff; padding:7px 4px; cursor:pointer; font-size:12px; color:var(--mute); }
+  .seg button.on { background:var(--a); color:#fff; }
+  .row { display:flex; gap:10px; }
+  .row > div { flex:1; }
+  .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  .check { display:flex; align-items:center; gap:6px; color:var(--ink); font-size:13px; margin-top:10px; }
+  .check input { width:auto; }
+  .hint { font-size:12px; color:var(--mute); margin-top:8px; }
+  .examples { display:flex; gap:6px; flex-wrap:wrap; margin-top:12px; }
+  .examples button { border:1px solid var(--line); background:#f8fafc; border-radius:999px; padding:3px 10px; font-size:12px; cursor:pointer; }
+  .examples button:hover { background:#e2e8f0; }
+  .result { display:grid; grid-template-columns:repeat(3,1fr); gap:12px; margin-bottom:14px; }
+  .kpi { background:#fff; border:1px solid var(--line); border-radius:10px; padding:10px 14px; }
+  .kpi .k { font-size:12px; color:var(--mute); }
+  .kpi .v { font-size:22px; font-weight:600; font-variant-numeric:tabular-nums; }
+  .kpi .v.sig { color:var(--red); }
+  table { border-collapse:collapse; width:100%; font-size:13px; }
+  td { padding:4px 8px; border-bottom:1px solid var(--line); }
+  td:first-child { color:var(--mute); width:45%; }
+  td:last-child { text-align:right; font-variant-numeric:tabular-nums; font-family:ui-monospace,Menlo,monospace; }
+  canvas { width:100%; height:300px; display:block; }
+  .chart-note { font-size:12px; color:var(--mute); margin:6px 0 0; }
+  .error { color:var(--red); font-size:13px; margin-top:10px; min-height:18px; }
+  .stats-wrap { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+  @media (max-width:1000px) { main { grid-template-columns:1fr; } .result { grid-template-columns:repeat(2,1fr); } .stats-wrap { grid-template-columns:1fr; } }
+  .kpi .v.small { font-size:14px; line-height:20px; padding-top:6px; word-break:break-all; }
+  .formulas { display:grid; grid-template-columns:1fr 1fr; gap:6px 28px; }
+  .fx-item { padding:8px 0; border-bottom:1px dashed var(--line); }
+  .fx-item .n { font-size:12px; color:var(--mute); margin-bottom:3px; }
+  .fx { font:15px/1.7 "Times New Roman","STIX Two Math",serif; color:var(--ink); }
+  .fx sub, .fx sup { font-size:11px; }
+  .frac { display:inline-flex; flex-direction:column; vertical-align:middle; text-align:center; margin:0 3px; line-height:1.35; }
+  .frac > span { padding:0 4px; }
+  .frac > span:first-child { border-bottom:1px solid var(--ink); }
+  .rad { border-top:1px solid var(--ink); padding:1px 3px 0 2px; }
+  .fx-item .sub-in { font:12px/1.6 ui-monospace,Menlo,monospace; color:var(--a); margin-top:4px; word-break:break-all; }
+  @media (max-width:1000px) { .formulas { grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>双样本 P 值计算</h1>
+  <p>支持两样本 t 检验（Welch / 合并方差）、两比例 z 检验、Mann-Whitney U 检验；纯前端计算，数据不上传。</p>
+</header>
+<main>
+  <section class="card">
+    <h2>输入</h2>
+    <label>检验方法</label>
+    <div class="seg" id="kindSeg">
+      <button data-kind="ttest" class="on">t 检验</button>
+      <button data-kind="prop">比例 z 检验</button>
+      <button data-kind="mwu">Mann-Whitney U</button>
+    </div>
+
+    <div id="rawInputs">
+      <label>样本 A（逗号 / 空格 / 换行分隔）</label>
+      <textarea id="g1">1, 2, 3, 4, 5</textarea>
+      <label>样本 B</label>
+      <textarea id="g2">2, 4, 6, 8, 10</textarea>
+    </div>
+    <div id="propInputs" style="display:none">
+      <div class="grid2">
+        <div><label>A 成功数 x₁</label><input type="number" id="x1" value="30"></div>
+        <div><label>A 总数 n₁</label><input type="number" id="n1" value="100"></div>
+        <div><label>B 成功数 x₂</label><input type="number" id="x2" value="45"></div>
+        <div><label>B 总数 n₂</label><input type="number" id="n2" value="110"></div>
+      </div>
+    </div>
+
+    <div class="row">
+      <div><label>备择假设 H₁</label>
+        <select id="alt">
+          <option value="two-sided">双侧：A ≠ B</option>
+          <option value="greater">A &gt; B</option>
+          <option value="less">A &lt; B</option>
+        </select></div>
+      <div><label>显著性水平 α</label>
+        <select id="alpha">
+          <option value="0.01">0.01</option>
+          <option value="0.05" selected>0.05</option>
+          <option value="0.1">0.10</option>
+        </select></div>
+    </div>
+    <div class="row">
+      <div><label>目标功效（用于 MDE）</label>
+        <select id="target">
+          <option value="0.8" selected>0.80</option>
+          <option value="0.9">0.90</option>
+          <option value="0.95">0.95</option>
+        </select></div>
+      <div></div>
+    </div>
+    <label class="check" id="pooledWrap"><input type="checkbox" id="pooled"> 假设两组方差相等（合并方差 t 检验）</label>
+
+    <div class="examples" id="examples"><span style="font-size:12px;color:var(--mute);align-self:center">示例：</span>
+      <button data-ex="t1">t：均值 3 vs 6</button>
+      <button data-ex="t2">t：显著差异</button>
+      <button data-ex="p1">比例：30% vs 41%</button>
+      <button data-ex="m1">U：偏态数据</button>
+    </div>
+    <div class="hint" id="hyp"></div>
+    <div class="error" id="err"></div>
+  </section>
+
+  <section>
+    <div class="result">
+      <div class="kpi"><div class="k">检验方法</div><div class="v" id="rTest" style="font-size:14px;line-height:34px">—</div></div>
+      <div class="kpi"><div class="k">统计量</div><div class="v" id="rStat">—</div></div>
+      <div class="kpi"><div class="k">P 值</div><div class="v" id="rP">—</div></div>
+      <div class="kpi"><div class="k">决策（α = <span id="rAlpha">0.05</span>）</div><div class="v" id="rDec" style="font-size:15px;line-height:34px">—</div></div>
+      <div class="kpi"><div class="k">统计功效（按观测效应）</div><div class="v" id="rPow">—</div></div>
+      <div class="kpi"><div class="k">MDE 最小可检测效应（功效 <span id="rTarget">0.8</span>）</div><div class="v small" id="rMde">—</div></div>
+      <div class="kpi"><div class="k">达到目标功效所需每组样本量（按观测效应）</div><div class="v" id="rN">—</div></div>
+    </div>
+    <div class="stats-wrap">
+      <div class="card"><h2 id="tblTitle">结果明细</h2><table id="tbl"></table></div>
+      <div class="card"><h2>两组样本对比</h2><canvas id="cvGroups"></canvas>
+        <p class="chart-note" id="noteGroups"></p></div>
+    </div>
+    <div class="card" style="margin-top:16px" id="diffCard"><h2 id="diffTitle">差值的分布：P 值与统计功效</h2><canvas id="cvDiff"></canvas>
+      <p class="chart-note" id="noteDiff"></p></div>
+    <div class="card" style="margin-top:16px" id="fxCard"><h2 id="fxTitle">计算公式</h2><div class="formulas" id="fx"></div>
+      <p class="chart-note">t 分布、非中心 t 分布的尾部概率由程序数值积分求得，没有闭式公式；MDE 与所需样本量为数值求根（二分法）的结果。</p></div>
+  </section>
+</main>
+
+<script src="two-sample-pvalue.js"></script>
+<script>
+(function () {
+  const T = window.TwoSample;
+  const $ = id => document.getElementById(id);
+  const COL = { a: '#2563eb', b: '#ea580c', red: '#dc2626', obs: '#7c3aed', gray: '#94a3b8', ink: '#0f172a', mute: '#64748b', line: '#e2e8f0' };
+  const state = { kind: 'ttest' };
+
+  const EXAMPLES = {
+    t1: { kind: 'ttest', g1: '1, 2, 3, 4, 5', g2: '2, 4, 6, 8, 10' },
+    t2: { kind: 'ttest', g1: '23.1, 25.6, 22.4, 24.8, 26.3, 23.9, 25.1, 24.2, 22.8, 25.4', g2: '20.2, 21.5, 19.8, 22.1, 20.6, 21.9, 20.4, 22.4, 19.5, 21.2' },
+    p1: { kind: 'prop', x1: 30, n1: 100, x2: 45, n2: 110 },
+    m1: { kind: 'mwu', g1: '12, 15, 11, 40, 13, 14, 12, 16, 11, 13, 15, 12', g2: '18, 22, 19, 55, 21, 20, 23, 19, 24, 21, 20, 22' }
+  };
+
+  // ---------- 工具 ----------
+  const fmt = (v, d = 4) => !Number.isFinite(v) ? '∞' : Math.abs(v) < 1e-4 && v !== 0 ? v.toExponential(2) : v.toFixed(d);
+  function setup(cv) {
+    const dpr = window.devicePixelRatio || 1, w = cv.clientWidth, h = cv.clientHeight;
+    cv.width = w * dpr; cv.height = h * dpr;
+    const ctx = cv.getContext('2d'); ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    return { ctx, w, h };
+  }
+  function niceStep(range, n) {
+    const raw = range / n, p = Math.pow(10, Math.floor(Math.log10(raw)));
+    const m = raw / p; return (m < 1.5 ? 1 : m < 3 ? 2 : m < 7 ? 5 : 10) * p;
+  }
+  function axes(ctx, box, x0, x1, y0, y1, xTitle, yTitle, xFmt, noYTicks) {
+    const [L, R, T, B] = box, W = R - L, H = B - T;
+    const sx = x => L + (x - x0) / (x1 - x0) * W, sy = y => B - (y - y0) / (y1 - y0) * H;
+    ctx.font = '11px -apple-system,sans-serif'; ctx.fillStyle = COL.mute; ctx.strokeStyle = '#cbd5e1'; ctx.lineWidth = 1;
+    const xs = niceStep(x1 - x0, 8);
+    for (let v = Math.ceil(x0 / xs) * xs; v <= x1 + 1e-9; v += xs) {
+      ctx.beginPath(); ctx.moveTo(sx(v), B); ctx.lineTo(sx(v), B + 4); ctx.stroke();
+      ctx.textAlign = 'center'; ctx.textBaseline = 'top'; ctx.fillText(xFmt ? xFmt(v) : v.toFixed(xs < 1 ? 2 : 0), sx(v), B + 6);
+    }
+    const ys = niceStep(y1 - y0, 4);
+    for (let v = 0; v <= y1 + 1e-9; v += ys) {
+      ctx.beginPath(); ctx.moveTo(L - 4, sy(v)); ctx.lineTo(L, sy(v)); ctx.stroke();
+      if (!noYTicks) { ctx.textAlign = 'right'; ctx.textBaseline = 'middle'; ctx.fillText(v < 1e-3 && v > 0 ? v.toExponential(0) : +v.toFixed(3), L - 6, sy(v)); }
+      if (v > 0) { ctx.save(); ctx.strokeStyle = '#f1f5f9'; ctx.beginPath(); ctx.moveTo(L, sy(v)); ctx.lineTo(R, sy(v)); ctx.stroke(); ctx.restore(); }
+    }
+    ctx.strokeStyle = '#64748b'; ctx.beginPath(); ctx.moveTo(L, T); ctx.lineTo(L, B); ctx.lineTo(R, B); ctx.stroke();
+    ctx.textAlign = 'right'; ctx.textBaseline = 'bottom'; ctx.fillText(xTitle, R, B + 34);
+    ctx.save(); ctx.translate(12, (T + B) / 2); ctx.rotate(-Math.PI / 2); ctx.textAlign = 'center'; ctx.textBaseline = 'top'; // 纵轴标题居中
+    ctx.fillText(yTitle, 0, 0); ctx.restore();
+    return { sx, sy, L, R, T, B, W, H };
+  }
+  /** limit: 允许的最右像素位置, 超出则换行(向下) */
+  function legend(ctx, items, x, y, limit) {
+    ctx.font = '11px -apple-system,sans-serif'; ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+    const x0 = x;
+    items.forEach(it => {
+      if (limit && x + 23 + ctx.measureText(it.label).width + 16 > limit) { x = x0; y += 16; }
+      ctx.strokeStyle = it.color; ctx.lineWidth = 2; ctx.setLineDash(it.dash || []);
+      ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + 18, y); ctx.stroke(); ctx.setLineDash([]);
+      if (it.fill) { ctx.fillStyle = it.fill; ctx.fillRect(x, y - 5, 18, 10); }
+      ctx.fillStyle = COL.ink; ctx.fillText(it.label, x + 23, y);
+      x += 23 + ctx.measureText(it.label).width + 16;
+    });
+  }
+  /** 图例行数(与 legend 的换行规则一致), 用于预留顶部空间 */
+  function legendRows(ctx, items, x, limit) {
+    ctx.font = '11px -apple-system,sans-serif';
+    let rows = 1;
+    items.forEach(it => { const iw = 23 + ctx.measureText(it.label).width + 16; if (x + iw > limit) { rows++; x = 58; } x += iw; });
+    return rows;
+  }
+
+  // ---------- 图 1：两组样本 ----------
+  function drawGroups(cv, res, g1, g2) {
+    const { ctx, w, h } = setup(cv);
+    const G = res.groups.map((g, i) => Object.assign({}, g, { values: i ? g2 : g1, color: i ? COL.b : COL.a }));
+    if (res.kind === 'ttest') G.forEach(g => { g.pdf = v => T.tPdf((v - g.mean) / g.se, g.n - 1) / g.se; });
+    // 直方图分箱: 两组共用同一组区间(Sturges 规则定箱数, 箱宽取整), 这样堆叠高度才可比
+    const vals = G.flatMap(g => g.values || []);
+    let bins = null;
+    if (vals.length) {
+      const k = Math.max(2, Math.ceil(Math.log2(vals.length) + 1)), vmin = Math.min(...vals), vmax = Math.max(...vals);
+      const bw = niceStep(vmax - vmin || 1, k), b0 = Math.floor(vmin / bw) * bw;
+      const nb = Math.max(1, Math.ceil((vmax - b0) / bw - 1e-9));
+      bins = { bw, b0, nb, count: G.map(g => {
+        const c = new Array(nb).fill(0);
+        (g.values || []).forEach(v => { c[Math.min(nb - 1, Math.max(0, Math.floor((v - b0) / bw)))]++; });
+        return c;
+      }) };
+    }
+    let lo = Infinity, hi = -Infinity;
+    G.forEach(g => {
+      if (g.values && g.values.length) { lo = Math.min(lo, ...g.values); hi = Math.max(hi, ...g.values); }
+      const spread = g.pdf ? 4 * g.se : g.sd * 2;
+      lo = Math.min(lo, g.mean - spread); hi = Math.max(hi, g.mean + spread);
+    });
+    if (bins) { lo = Math.min(lo, bins.b0); hi = Math.max(hi, bins.b0 + bins.nb * bins.bw); }
+    const pad = (hi - lo) * 0.08 || 1; lo -= pad; hi += pad;
+    const box = [50, w - 16, 30, h - 46];
+    // 纵轴: 曲线只做示意(按峰值等比缩放), 刻度只用于散点的频数
+    const A = axes(ctx, box, lo, hi, 0, 1, res.kind === 'prop' ? '比例' : '观测值', bins ? '频数' : '', v => res.kind === 'prop' ? (v * 100).toFixed(0) + '%' : +v.toFixed(2), true);
+    const peaks = G.map(g => g.pdf ? Math.max(g.pdf(g.mean), 1e-12) : 0);
+    const peak = Math.max(...peaks), curveH = A.H * 0.62;
+    // 每个点代表一个观测值, 同一区间内向上堆叠; 点的垂直间距按最大频数压缩, 保证不碰到上方的置信区间
+    const cmax = bins ? Math.max(...bins.count.map(c => Math.max(...c))) : 0;
+    const step = cmax ? Math.min(12, Math.max(3, (curveH - 24) / cmax)) : 0;
+    const dr = cmax ? Math.max(1.1, Math.min(3.6, step * 0.42)) : 0;
+    const bandH = cmax ? cmax * step + 4 : 0;
+    const pct = v => res.kind === 'prop' ? (v * 100).toFixed(1) + '%' : fmt(v, 2);
+    // 密度曲线
+    G.forEach((g, i) => {
+      if (!g.pdf) return;
+      const N = 300;
+      ctx.beginPath();
+      for (let k = 0; k <= N; k++) {
+        const x = g.mean - 4.2 * g.se + 8.4 * g.se * k / N;
+        const y = A.B - g.pdf(x) * curveH / peak;
+        k ? ctx.lineTo(A.sx(x), y) : ctx.moveTo(A.sx(x), y);
+      }
+      ctx.strokeStyle = g.color; ctx.lineWidth = 2; ctx.stroke();
+      ctx.lineTo(A.sx(g.mean + 4.2 * g.se), A.B); ctx.lineTo(A.sx(g.mean - 4.2 * g.se), A.B); ctx.closePath();
+      ctx.fillStyle = i ? 'rgba(234,88,12,0.10)' : 'rgba(37,99,235,0.10)'; ctx.fill();
+    });
+    // 均值与 95% CI
+    G.forEach((g, i) => {
+      if (!g.pdf) return; // 无密度曲线(如 Mann-Whitney)时不画 CI
+      const y0 = A.B - curveH * peaks[i] / peak;
+      // 均值竖线(画到曲线高度)
+      ctx.strokeStyle = g.color; ctx.lineWidth = 1.2; ctx.setLineDash([3, 3]);
+      ctx.beginPath(); ctx.moveTo(A.sx(g.mean), y0); ctx.lineTo(A.sx(g.mean), A.B); ctx.stroke(); ctx.setLineDash([]);
+      // 该组均值 95% CI
+      const c = g.df ? T.tCrit(0.975, g.df) : T.normCrit(0.975);
+      const a = A.sx(g.mean - c * g.se), b = A.sx(g.mean + c * g.se), yc = A.B - curveH - 12 - i * 16;
+      ctx.strokeStyle = g.color; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(a, yc); ctx.lineTo(b, yc); ctx.stroke();
+      ctx.lineWidth = 1.5; [a, b].forEach(x => { ctx.beginPath(); ctx.moveTo(x, yc - 4); ctx.lineTo(x, yc + 4); ctx.stroke(); });
+      ctx.fillStyle = g.color; ctx.font = '11px -apple-system,sans-serif'; ctx.textBaseline = 'bottom';
+      const lab = `${g.name}: ${pct(g.mean)}  [95% CI ${pct(g.mean - c * g.se)}, ${pct(g.mean + c * g.se)}]`;
+      const tw = ctx.measureText(lab).width, lx = Math.min(Math.max(A.sx(g.mean) - tw / 2, A.L + 2), A.R - tw - 2);
+      ctx.textAlign = 'left'; ctx.fillText(lab, lx, yc - 4);
+    });
+    // 频数刻度
+    if (cmax) {
+      ctx.font = '11px -apple-system,sans-serif'; ctx.fillStyle = COL.mute; ctx.strokeStyle = '#cbd5e1'; ctx.lineWidth = 1;
+      ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+      const ts = Math.ceil(9 / step);
+      for (let k = ts; k <= cmax; k += ts) {
+        const y = A.B - 2 - k * step;
+        ctx.beginPath(); ctx.moveTo(A.L - 4, y); ctx.lineTo(A.L, y); ctx.stroke();
+        ctx.fillText(k, A.L - 6, y);
+      }
+    }
+    // 直方图散点: 每个点 = 一个观测值, 高度 = 该区间的频数; 两组在同一区间内左右错开
+    const binPx = bins ? A.sx(bins.b0 + bins.bw) - A.sx(bins.b0) : 0;
+    const off = Math.min(binPx * 0.25, dr * 1.15);
+    if (bins) G.forEach((g, i) => {
+      ctx.fillStyle = i ? 'rgba(234,88,12,0.85)' : 'rgba(37,99,235,0.85)';
+      bins.count[i].forEach((n, j) => {
+        const x = A.sx(bins.b0 + (j + 0.5) * bins.bw) + (i ? off : -off);
+        for (let m = 0; m < n; m++) {
+          ctx.beginPath(); ctx.arc(x, A.B - 2 - (m + 0.5) * step, dr, 0, Math.PI * 2); ctx.fill();
+        }
+      });
+    });
+    G.forEach((g, i) => {
+      if (!g.values || !g.values.length) return;
+      if (res.kind === 'mwu') {
+        ctx.strokeStyle = g.color; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(A.sx(g.median), A.B - bandH - 8); ctx.lineTo(A.sx(g.median), A.B); ctx.stroke();
+        ctx.fillStyle = g.color; ctx.font = '11px -apple-system,sans-serif'; ctx.textBaseline = 'bottom';
+        ctx.textAlign = i ? 'right' : 'left';
+        ctx.fillText(`${g.name} 中位数 ${fmt(g.median, 2)}`, A.sx(g.median) + (i ? -6 : 6), A.B - bandH - 12);
+      }
+    });
+    legend(ctx, G.map(g => ({ label: g.name, color: g.color })), A.L + 8, A.T - 16);
+  }
+
+  // ---------- 图 2：差值分布（P 值与功效的阴影） ----------
+  function drawDiff(cv, res, pw) {
+    const { ctx, w, h } = setup(cv), alt = res.alt, isProp = res.kind === 'prop';
+    const [ga, gb] = res.groups;
+    // H0: 无差异时差值的分布; H1: 真实差异等于观测差值 δ 时差值 D 的分布
+    // 比例检验: D ~ N(δ, SE₁²)
+    // t 检验: D = SE₁·T', T' 服从非中心 t(df, ncp = δ/SE₁) —— 非中心参数本身已包含位移, 不能再平移
+    const se0 = res.se, se1 = isProp ? Math.sqrt(ga.mean * (1 - ga.mean) / ga.n + gb.mean * (1 - gb.mean) / gb.n) : res.se;
+    const f0 = x => (isProp ? T.normPdf(x / se0) : T.tPdf(x / se0, res.df)) / se0;
+    const f1 = x => { const t = isProp ? (x - res.diff) / se1 : x / se1; return (isProp ? T.normPdf(t) : T.nctPdf(t, res.df, res.stat)) / se1; };
+    const c = res.crit * se0; // 临界差值
+    const lines = alt === 'two-sided' ? [-c, c] : [alt === 'less' ? -c : c];
+    const pRegions = alt === 'two-sided' ? [[-Infinity, -Math.abs(res.diff)], [Math.abs(res.diff), Infinity]]
+      : alt === 'greater' ? [[res.diff, Infinity]] : [[-Infinity, res.diff]];
+    // 功效区域在 H₁ 所在的一侧: 双侧检验时按观测差值的符号决定
+    const right = alt === 'greater' || (alt === 'two-sided' && res.diff >= 0);
+    const pwRegion = right ? [[c, Infinity]] : [[-Infinity, -c]];
+    // 坐标范围
+    const SPAN = 5; // 非中心 t 的尾部比正态厚, H₁ 一侧多留一些
+    let lo = Math.min(-4.2 * se0, res.diff - SPAN * se1, ...lines, res.diff), hi = Math.max(4.2 * se0, res.diff + SPAN * se1, ...lines, res.diff);
+    const pad = (hi - lo) * 0.08; lo -= pad; hi += pad;
+    const legItems = [
+      { label: 'H₀：无差异时差值的分布', color: '#475569' },
+      { label: 'H₁：差异等于观测值时差值的分布', color: '#0d9488' },
+      { label: `P 值区域 = ${fmt(res.p)}`, color: COL.red, fill: 'rgba(220,38,38,0.35)' },
+      { label: `功效区域 = ${(pw.value * 100).toFixed(1)}%`, color: '#0d9488', fill: 'rgba(13,148,136,0.45)' },
+      { label: '决策线', color: COL.red, dash: [6, 4] }
+    ];
+    const fx = v => isProp ? (v * 100).toFixed(1) + '%' : +v.toFixed(2);
+    const box = [64, w - 16, 14 + legendRows(ctx, legItems, 58, w - 16) * 16 + 8, h - 46]; // 左边距留足, 容纳 "0.25" 这类较宽的刻度
+    // H₁ 曲线的峰值位置(非中心 t 是偏态的, 峰值不在观测差值处), 在观测差值附近网格上搜索
+    const peak = Math.max(f0(0), ...Array.from({ length: 401 }, (_, i) => f1(res.diff + (i / 400 - 0.5) * 2 * SPAN * se1)));
+    const A = axes(ctx, box, lo, hi, 0, peak * 1.15, isProp ? '比例差 (A − B)' : '均值差 (A − B)', '密度', fx);
+    const yOf = f => x => A.sy(f(x)); // 纵轴为真实密度
+    const shade = (f, xa, xb, color) => {
+      const N = 160, xa2 = Math.max(xa, lo), xb2 = Math.min(xb, hi);
+      ctx.beginPath(); ctx.moveTo(A.sx(xa2), A.B);
+      for (let k = 0; k <= N; k++) { const x = xa2 + (xb2 - xa2) * k / N; ctx.lineTo(A.sx(x), yOf(f)(x)); }
+      ctx.lineTo(A.sx(xb2), A.B); ctx.closePath(); ctx.fillStyle = color; ctx.fill();
+    };
+    const outline = (f, xc, s, color) => {
+      const N = 300, y = yOf(f);
+      ctx.beginPath();
+      for (let k = 0; k <= N; k++) { const x = xc - SPAN * s + 2 * SPAN * s * k / N; k ? ctx.lineTo(A.sx(x), y(x)) : ctx.moveTo(A.sx(x), y(x)); }
+      ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.stroke();
+    };
+    // 阴影: 功效(青) 与 P 值(红)
+    pRegions.forEach(([a, b]) => shade(f0, a, b, 'rgba(220,38,38,0.35)'));
+    pwRegion.forEach(([a, b]) => shade(f1, a, b, 'rgba(13,148,136,0.45)')); // 后画, 与红色重叠处偏青色
+    outline(f1, res.diff, se1, '#0d9488');
+    outline(f0, 0, se0, '#475569');
+    // 决策线
+    ctx.font = '11px -apple-system,sans-serif'; ctx.textBaseline = 'bottom';
+    lines.forEach(l => {
+      ctx.strokeStyle = COL.red; ctx.lineWidth = 1.5; ctx.setLineDash([6, 4]);
+      ctx.beginPath(); ctx.moveTo(A.sx(l), A.T); ctx.lineTo(A.sx(l), A.B); ctx.stroke(); ctx.setLineDash([]);
+      const t = `决策线 ${l < 0 ? '−' : '+'}${fx(Math.abs(l))}`, tw = ctx.measureText(t).width;
+      ctx.fillStyle = COL.red; ctx.textAlign = 'left';
+      ctx.fillText(t, Math.min(Math.max(A.sx(l) + (l < 0 ? -4 - tw : 4), A.L + 2), A.R - tw - 2), A.T + 12);
+    });
+    // 观测差值
+    ctx.strokeStyle = COL.obs; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(A.sx(res.diff), A.T); ctx.lineTo(A.sx(res.diff), A.B); ctx.stroke();
+    ctx.fillStyle = COL.obs; ctx.beginPath(); ctx.arc(A.sx(res.diff), yOf(f1)(res.diff), 4, 0, Math.PI * 2); ctx.fill();
+    const ol = `观测差值 ${fx(res.diff)}`, ow = ctx.measureText(ol).width;
+    ctx.textBaseline = 'top'; ctx.textAlign = 'left';
+    const ox = Math.min(Math.max(A.sx(res.diff) + 6, A.L + 2), A.R - ow - 2);
+    ctx.fillStyle = '#fff'; ctx.fillRect(ox - 2, A.B - 16, ow + 4, 14); ctx.fillStyle = COL.obs; ctx.fillText(ol, ox, A.B - 14);
+    legend(ctx, legItems, 58, 14, A.R);
+  }
+
+  // ---------- 计算公式 ----------
+  const V = s => `<i>${s}</i>`, FR = (n, d) => `<span class="frac"><span>${n}</span><span>${d}</span></span>`;
+  const SQ = x => `√<span class="rad">${x}</span>`;
+  const sb = (b, s) => `${b}<sub>${s}</sub>`;
+  const X1 = sb(V('x̄'), '1'), X2 = sb(V('x̄'), '2'), S1 = sb(V('s'), '1'), S2 = sb(V('s'), '2'), N1 = sb(V('n'), '1'), N2 = sb(V('n'), '2');
+  const item = (n, f, s) => `<div class="fx-item"><div class="n">${n}</div><div class="fx">${f}</div>${s ? `<div class="sub-in">代入：${s}</div>` : ''}</div>`;
+  function renderFormulas(res, pw) {
+    const alt = res.alt, two = alt === 'two-sided', [A, B] = res.groups;
+    const pc = two ? '1−α/2' : '1−α', pcTxt = two ? `1−α/2 = ${fmt(1 - res.alpha / 2, 3)}` : `1−α = ${fmt(1 - res.alpha, 3)}`;
+    const xi = V('x̄'), sp = Math.sqrt(((A.n - 1) * A.sd ** 2 + (B.n - 1) * B.sd ** 2) / (A.n + B.n - 2));
+    const items = [];
+    if (res.kind === 'ttest') {
+      const pooled = res.test.includes('合并方差');
+      items.push(item('样本均值与样本标准差（两组各自计算）',
+        `${xi} = ${FR('Σ' + V(sb('x', 'i')), V('n'))}，　${V('s')}² = ${FR(`Σ(${V(sb('x', 'i'))} − ${xi})²`, V('n') + ' − 1')}`,
+        `A：x̄ = ${fmt(A.mean)}，s = ${fmt(A.sd)}；B：x̄ = ${fmt(B.mean)}，s = ${fmt(B.sd)}`));
+      items.push(item(pooled ? '合并方差 s_p²（假设两组方差相等）' : '标准误 SE（Welch，不假设方差相等）', pooled
+        ? `${sb(V('s'), 'p')}² = ${FR(`(${N1} − 1)${S1}² + (${N2} − 1)${S2}²`, N1 + ' + ' + N2 + ' − 2')}`
+        : `${V('SE')} = ${SQ(`${S1}²/${N1} + ${S2}²/${N2}`)}`, pooled
+        ? `s_p² = ((${A.n}−1)×${fmt(A.sd * A.sd)} + (${B.n}−1)×${fmt(B.sd * B.sd)}) / ${A.n + B.n - 2} = ${fmt(((A.n - 1) * A.sd ** 2 + (B.n - 1) * B.sd ** 2) / (A.n + B.n - 2))}`
+        : `SE = √(${fmt(A.sd * A.sd)}/${A.n} + ${fmt(B.sd * B.sd)}/${B.n}) = ${fmt(res.se)}`));
+      if (pooled) items.push(item('标准误 SE', `${V('SE')} = ${sb(V('s'), 'p')} ${SQ(`1/${N1} + 1/${N2}`)}`, `SE = ${fmt(res.se)}`));
+      items.push(item(pooled ? '自由度 df' : '自由度 df（Welch–Satterthwaite 公式）', pooled
+        ? `df = ${N1} + ${N2} − 2`
+        : `df = ${FR(`${V('SE')}⁴`, `(${S1}²/${N1})²/(${N1} − 1) + (${S2}²/${N2})²/(${N2} − 1)`)}`,
+        `df = ${fmt(res.df, 2)}`));
+      items.push(item('t 统计量', `${V('t')} = ${FR(`${X1} − ${X2}`, V('SE'))}`, `t = (${fmt(A.mean)} − ${fmt(B.mean)}) / ${fmt(res.se)} = ${fmt(res.stat, 3)}`));
+      items.push(item('P 值（T 服从自由度 df 的 t 分布）', two ? `P = 2 · P(T ≥ |t|)` : alt === 'greater' ? 'P = P(T ≥ t)' : 'P = P(T ≤ t)', `P = ${fmt(res.p)}`));
+      items.push(item('决策线（临界值）', two ? `c = ${sb(V('t'), '1−α/2, df')}，决策线 = ±c` : `c = ${sb(V('t'), '1−α, df')}，决策线 = ${alt === 'greater' ? '+' : '−'}c`,
+        `${pcTxt}，c = ${fmt(res.crit, 3)}`));
+      items.push(item('均值差的 95% 置信区间', `(${X1} − ${X2}) ± ${sb(V('t'), '0.975, df')} · ${V('SE')}`, `[${fmt(res.ciLow)}, ${fmt(res.ciHigh)}]`));
+      items.push(item('标准化效应量（Cohen\'s d）', `${V('d')} = ${FR(`|${X1} − ${X2}|`, sb(V('s'), 'p'))}`, `d = |${fmt(res.diff)}| / ${fmt(sp)} = ${fmt(pw.effect)}`));
+      items.push(item('统计功效（非中心 t 分布）', `λ = ${V('d')} ${SQ(`${N1}${N2} / (${N1} + ${N2})`)}，　功效 = P(T′ ≥ c)${two ? ' + P(T″ ≥ c)' : ''}<br>` +
+        `${two ? `T′ ~ 非中心 t(df, λ)，T″ ~ 非中心 t(df, −λ)；d 取带符号的观测值` : alt === 'greater' ? 'T′ ~ 非中心 t(df, λ)；d 取带符号的观测值' : 'T′ ~ 非中心 t(df, −λ)；即 d 取带符号的观测值'}`,
+        `d = ${fmt(Math.sign(res.diff) * pw.effect)}，λ = ${fmt(Math.sign(res.diff) * pw.effect * Math.sqrt(A.n * B.n / (A.n + B.n)))}，功效 = ${(pw.value * 100).toFixed(1)}%`));
+      items.push(item(`MDE 与所需样本量（目标功效 ${pw.target * 100}%）`,
+        `MDE：解 ${V('d')} 使 功效(${V('d')}) = ${pw.target}；　每组样本量：解 ${V('n')} 使 功效(${V('d')}<sub>观测</sub>, ${V('n')}, ${V('n')}) = ${pw.target}`,
+        `MDE ${pw.mdeText}；每组 n = ${Number.isFinite(pw.nRequired) ? pw.nRequired : '—'}`));
+    } else if (res.kind === 'prop') {
+      const P1 = sb(V('p̂'), '1'), P2 = sb(V('p̂'), '2'), P = V('p̂');
+      items.push(item('样本比例与合并比例', `${P1} = ${FR(sb(V('x'), '1'), N1)}，　${P2} = ${FR(sb(V('x'), '2'), N2)}，　${P} = ${FR(`${sb(V('x'), '1')} + ${sb(V('x'), '2')}`, N1 + ' + ' + N2)}`,
+        `p̂₁ = ${A.count}/${A.n} = ${fmt(A.mean)}，p̂₂ = ${B.count}/${B.n} = ${fmt(B.mean)}，p̂ = ${(A.count + B.count) / (A.n + B.n) === 0 ? '0' : (A.count + B.count) + '/' + (A.n + B.n)} = ${fmt((A.count + B.count) / (A.n + B.n))}`));
+      items.push(item('标准误（H₀ 下用合并比例）', `${V('SE')}₀ = ${SQ(`${P}(1 − ${P})(1/${N1} + 1/${N2})`)}`,
+        `SE₀ = √(${fmt((A.count + B.count) / (A.n + B.n))}×${fmt(1 - (A.count + B.count) / (A.n + B.n))}×(1/${A.n} + 1/${B.n})) = ${fmt(res.se)}`));
+      items.push(item('z 统计量', `${V('z')} = ${FR(`${P1} − ${P2}`, `${V('SE')}₀`)}`, `z = (${fmt(A.mean)} − ${fmt(B.mean)}) / ${fmt(res.se)} = ${fmt(res.stat, 3)}`));
+      items.push(item('P 值（Z ~ 标准正态，Φ 为其累积分布）', two ? 'P = 2 · (1 − Φ(|z|))' : alt === 'greater' ? 'P = 1 − Φ(z)' : 'P = Φ(z)', `P = ${fmt(res.p)}`));
+      items.push(item('决策线（临界值）', `c = ${sb(V('z'), pc)}${two ? '，决策线 = ±c' : ''}`, `${pcTxt}，c = ${fmt(res.crit, 3)}`));
+      items.push(item('比例差的 95% 置信区间（H₁ 下用各自比例）', `(${P1} − ${P2}) ± ${sb(V('z'), '0.975')} · ${V('SE')}₁，　${V('SE')}₁ = ${SQ(`${P1}(1 − ${P1})/${N1} + ${P2}(1 − ${P2})/${N2}`)}`,
+        `[${(res.ciLow * 100).toFixed(2)}%, ${(res.ciHigh * 100).toFixed(2)}%]`));
+      items.push(item('统计功效（正态近似）', `δ = ${P1} − ${P2}，　c′ = ${sb(V('z'), 'crit')} · ${V('SE')}₀，　功效 = 1 − Φ(${FR(`c′ − δ`, `${V('SE')}₁`)})${two ? ` + Φ(${FR(`−c′ − δ`, `${V('SE')}₁`)})` : alt === 'greater' ? '' : '（单侧取左侧，功效 = Φ((−c′ − δ)/SE₁)）'}`,
+        `功效 = ${(pw.value * 100).toFixed(1)}%`));
+      items.push(item(`MDE 与所需样本量（目标功效 ${pw.target * 100}%）`, `数值求解使功效 = ${pw.target} 的最小比例差 |${P1} − ${P2}|，以及每组所需 ${V('n')}（按合并比例 p̂ ± 差值/2 设定两组比例）`,
+        `MDE ${pw.mdeText}；每组 n = ${Number.isFinite(pw.nRequired) ? pw.nRequired : '—'}`));
+    } else {
+      const U = V('U');
+      items.push(item('U 统计量（R₁ 为样本 A 的秩和）', `${sb(U, '1')} = ${sb(V('R'), '1')} − ${N1}(${N1} + 1)/2，　${sb(U, '2')} = ${N1}${N2} − ${sb(U, '1')}`,
+        `U₁ = ${res.u1}，U₂ = ${res.u2}`));
+      items.push(item('H₀ 下的期望与标准差（正态近似，含结值校正；N = n₁ + n₂，tᵢ 为各结值组的大小）', `E[${sb(U, '1')}] = ${N1}${N2}/2，　${sb(V('σ'), 'U')} = ${SQ(`${N1}${N2}/12 · [(N + 1) − ${FR(`Σ(${sb(V('t'), 'i')}³ − ${sb(V('t'), 'i')})`, 'N(N − 1)')}]`)}`,
+        `E[U] = ${res.mu}，σ_U = ${fmt(res.sigma)}`));
+      items.push(item('z 统计量（连续性校正 0.5）', two ? `${V('z')} = ${FR(`|${sb(U, '1')} − E[${sb(U, '1')}]| − 0.5`, sb(V('σ'), 'U'))}` : alt === 'greater'
+        ? `${V('z')} = ${FR(`${sb(U, '1')} − E[${sb(U, '1')}] − 0.5`, sb(V('σ'), 'U'))}` : `${V('z')} = ${FR(`${sb(U, '1')} − E[${sb(U, '1')}] + 0.5`, sb(V('σ'), 'U'))}`, `z = ${fmt(res.stat, 3)}`));
+      items.push(item('P 值（Z ~ 标准正态，Φ 为其累积分布）', two ? 'P = 2 · (1 − Φ(|z|))' : alt === 'greater' ? 'P = 1 − Φ(z)' : 'P = Φ(z)', `P = ${fmt(res.p)}`));
+      items.push(item('决策线（临界值）', `c = ${sb(V('z'), pc)}${two ? '，决策线 = ±c' : ''}`, `${pcTxt}，c = ${fmt(res.crit, 3)}`));
+      items.push(item('相对效应（A 的观测值大于 B 的概率）', `${V('p')} = ${FR(sb(U, '1'), `${N1}${N2}`)}`, `p = ${res.u1}/${A.n * B.n} = ${fmt(res.u1 / (A.n * B.n))}`));
+      items.push(item('统计功效（Noether 公式）', `${sb(V('z'), 'p')} = ${SQ(`12${N1}${N2}/(${N1} + ${N2})`)} · (${V('p')} − 0.5)，　功效 = 1 − Φ(c − ${sb(V('z'), 'p')})${two ? ` + Φ(−c − ${sb(V('z'), 'p')})` : ''}`,
+        `功效 = ${(pw.value * 100).toFixed(1)}%`));
+      items.push(item(`MDE（目标功效 ${pw.target * 100}%）`, `|${V('p')} − 0.5| = ${FR(`${sb(V('z'), two ? '1−α/2' : '1−α')} + ${sb(V('z'), 'target')}`, SQ(`12${N1}${N2}/(${N1} + ${N2})`))}`,
+        pw.mdeText));
+    }
+    $('fx').innerHTML = items.join('');
+  }
+
+  // ---------- 计算 ----------
+  function compute() {
+    const alt = $('alt').value, alpha = +$('alpha').value, kind = state.kind;
+    let res, g1 = null, g2 = null;
+    try {
+      if (kind === 'ttest') {
+        g1 = T.parseNumbers($('g1').value); g2 = T.parseNumbers($('g2').value);
+        res = T.ttest(g1, g2, { alt, alpha, equalVar: $('pooled').checked });
+      } else if (kind === 'prop') {
+        const x1 = +$('x1').value, n1 = +$('n1').value, x2 = +$('x2').value, n2 = +$('n2').value;
+        [n1, n2].forEach((n, i) => { if (!(n >= 1)) throw new Error('n 必须为正整数'); });
+        if (!(x1 >= 0 && x1 <= n1 && x2 >= 0 && x2 <= n2)) throw new Error('成功数需满足 0 ≤ x ≤ n');
+        res = T.proportionTest(x1, n1, x2, n2, { alt, alpha });
+      } else {
+        g1 = T.parseNumbers($('g1').value); g2 = T.parseNumbers($('g2').value);
+        res = T.mannwhitneyu(g1, g2, { alt, alpha });
+      }
+      $('err').textContent = '';
+      return { res, g1, g2 };
+    } catch (e) { $('err').textContent = e.message; return null; }
+  }
+  function render() {
+    const r = compute();
+    const op = { 'two-sided': '≠', greater: '>', less: '<' }[$('alt').value];
+    $('hyp').textContent = {
+      ttest: `H₀：μ_A = μ_B（两组均值相等）；H₁：μ_A ${op} μ_B`,
+      prop: `H₀：p_A = p_B（两组比例相等）；H₁：p_A ${op} p_B`,
+      mwu: $('alt').value === 'two-sided' ? 'H₀：两组分布位置相同；H₁：两组分布位置不同'
+        : `H₀：两组分布位置相同；H₁：样本 A 的分布位置 ${op === '>' ? '高于' : '低于'}样本 B`
+    }[state.kind];
+    if (!r) { ['rTest', 'rStat', 'rP', 'rDec'].forEach(id => $(id).textContent = '—'); $('tbl').innerHTML = ''; $('fxCard').style.display = 'none'; return; }
+    $('fxCard').style.display = '';
+    const res = r.res, sig = res.p < res.alpha;
+    $('rTest').textContent = res.test;
+    $('rStat').textContent = `${res.statName} = ${fmt(res.stat, 3)}${res.df ? `, df = ${fmt(res.df, 2)}` : ''}`;
+    $('rP').textContent = fmt(res.p, 4); $('rP').className = 'v' + (sig ? ' sig' : '');
+    $('rAlpha').textContent = res.alpha;
+    $('rDec').textContent = sig ? '拒绝 H₀，差异显著' : '不能拒绝 H₀';
+    $('rDec').style.color = sig ? COL.red : COL.ink;
+    const pw = T.powerAnalysis(res, +$('target').value);
+    $('rPow').textContent = (pw.value * 100).toFixed(1) + '%';
+    $('rPow').className = 'v';
+    $('rTarget').textContent = pw.target.toFixed(2).replace(/0$/, '');
+    $('rMde').textContent = pw.mdeText;
+    $('rN').textContent = Number.isFinite(pw.nRequired) ? `${pw.nRequired}（当前 A ${res.groups[0].n} / B ${res.groups[1].n}）` : '—';
+    const rows = [];
+    const [A, B] = res.groups;
+    if (res.kind === 'ttest') {
+      rows.push(['均值 A / B', `${fmt(A.mean)} / ${fmt(B.mean)}`], ['标准差 A / B', `${fmt(A.sd)} / ${fmt(B.sd)}`], ['样本量 n A / B', `${A.n} / ${B.n}`],
+        ['均值差 A − B', fmt(res.diff)], ['差值 95% CI', `[${fmt(res.ciLow)}, ${fmt(res.ciHigh)}]`], ['标准误', fmt(res.se)],
+        [`t 统计量`, fmt(res.stat)], ['自由度 df', fmt(res.df, 2)], ['决策线', res.lines.map(l => fmt(l, 3)).join(' , ')], ['P 值', fmt(res.p)],
+        ['观测效应（Cohen d）', fmt(pw.effect, 3)], ['统计功效（按观测效应）', (pw.value * 100).toFixed(1) + '%'],
+        [`MDE（功效 ${pw.target * 100}%）`, pw.mdeText], [`所需每组样本量（功效 ${pw.target * 100}%）`, Number.isFinite(pw.nRequired) ? pw.nRequired : '—']);
+    } else if (res.kind === 'prop') {
+      rows.push(['比例 A / B', `${(A.mean * 100).toFixed(2)}% / ${(B.mean * 100).toFixed(2)}%`], ['样本量 n A / B', `${A.n} / ${B.n}`], ['成功数 x A / B', `${A.count} / ${B.count}`],
+        ['比例差 A − B', (res.diff * 100).toFixed(2) + '%'], ['差值 95% CI', `[${(res.ciLow * 100).toFixed(2)}%, ${(res.ciHigh * 100).toFixed(2)}%]`], ['合并比例 p̂', fmt((A.count + B.count) / (A.n + B.n))],
+        ['z 统计量', fmt(res.stat)], ['决策线', res.lines.map(l => fmt(l, 3)).join(' , ')], ['P 值', fmt(res.p)],
+        ['统计功效（按观测效应）', (pw.value * 100).toFixed(1) + '%'], [`MDE（功效 ${pw.target * 100}%）`, pw.mdeText],
+        [`所需每组样本量（功效 ${pw.target * 100}%）`, Number.isFinite(pw.nRequired) ? pw.nRequired : '—']);
+    } else {
+      rows.push(['中位数 A / B', `${fmt(A.median)} / ${fmt(B.median)}`], ['样本量 n A / B', `${A.n} / ${B.n}`], ['U 统计量 A / B', `${res.u1} / ${res.u2}`],
+        ['H₀ 下 E[U]', res.mu], ['H₀ 下 σ_U', fmt(res.sigma)], ['z 统计量（校正后）', fmt(res.stat)], ['决策线', res.lines.map(l => fmt(l, 3)).join(' , ')], ['P 值', fmt(res.p)],
+        ['统计功效（按观测效应）', (pw.value * 100).toFixed(1) + '%'], [`MDE（功效 ${pw.target * 100}%）`, pw.mdeText],
+        [`所需每组样本量（功效 ${pw.target * 100}%）`, Number.isFinite(pw.nRequired) ? pw.nRequired : '—']);
+    }
+    $('tbl').innerHTML = rows.map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join('');
+    $('tblTitle').textContent = '结果明细（' + res.test + '）';
+    $('fxTitle').textContent = '计算公式（' + res.test + '）';
+    renderFormulas(res, pw);
+    const histNote = '两组按相同区间分箱画成直方图：每个点代表一个观测值，堆叠高度即该区间的频数（纵轴刻度），蓝色与橙色点在同一区间内左右错开。曲线的纵向高度仅作示意。';
+    $('noteGroups').textContent = (res.kind === 'ttest'
+      ? '实线为每组均值的抽样分布（t 分布，df = n − 1），横线为该组均值的 95% 置信区间。' + histNote
+      : res.kind === 'prop' ? '实线为每组样本比例的抽样分布（正态近似），横线为 95% 置信区间。'
+      : '竖线为各组中位数（Mann-Whitney U 基于秩比较，不依赖正态假设）。' + histNote);
+    drawGroups($('cvGroups'), res, r.g1, r.g2);
+    $('diffCard').style.display = res.kind === 'mwu' ? 'none' : '';
+    if (res.kind !== 'mwu') drawDiff($('cvDiff'), res, pw);
+    $('diffTitle').textContent = (res.kind === 'prop' ? '比例差 (p_A − p_B) 的分布：P 值与统计功效' : '均值差 (A − B) 的分布：P 值与统计功效');
+    $('noteDiff').textContent = res.kind === 'mwu' ? '' : `灰色曲线是"两组没有差异"时差值的分布，红色阴影是其中达到或超过观测差值的部分，面积等于 P 值（${fmt(res.p)}）。青色曲线是"真实差异正好等于观测差值"时差值的分布，青色阴影是其中超过决策线的部分，面积等于统计功效（${(pw.value * 100).toFixed(1)}%）。`;
+  }
+
+  // ---------- 事件 ----------
+  document.querySelectorAll('#kindSeg button').forEach(b => b.onclick = () => {
+    document.querySelectorAll('#kindSeg button').forEach(x => x.classList.remove('on')); b.classList.add('on');
+    state.kind = b.dataset.kind;
+    $('rawInputs').style.display = state.kind === 'prop' ? 'none' : '';
+    $('propInputs').style.display = state.kind === 'prop' ? '' : 'none';
+    $('pooledWrap').style.display = state.kind === 'ttest' ? '' : 'none';
+    render();
+  });
+  ['g1', 'g2', 'x1', 'n1', 'x2', 'n2', 'alt', 'alpha', 'pooled', 'target'].forEach(id => $(id).addEventListener('input', render));
+  document.querySelectorAll('#examples button').forEach(b => b.onclick = () => {
+    const ex = EXAMPLES[b.dataset.ex];
+    document.querySelector(`#kindSeg button[data-kind="${ex.kind}"]`).click();
+    if (ex.g1) { $('g1').value = ex.g1; $('g2').value = ex.g2; }
+    else ['x1', 'n1', 'x2', 'n2'].forEach(k => $(k).value = ex[k]);
+    render();
+  });
+  window.addEventListener('resize', render);
+  render();
+})();
+</script>
+</body>
+</html>
